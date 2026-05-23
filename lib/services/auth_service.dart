@@ -1,11 +1,13 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 
 /// Service responsible for Firebase Authentication and initial user database records.
 class AuthService {
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final GoogleSignIn _googleSignIn = GoogleSignIn();
 
   /// Expose user authentication state changes
   Stream<User?> authStateChanges() => _auth.authStateChanges();
@@ -81,6 +83,7 @@ class AuthService {
   Future<void> logout() async {
     try {
       debugPrint('AuthService: Signing out user: ${currentUser?.email}');
+      await _googleSignIn.signOut();
       await _auth.signOut();
     } catch (e) {
       debugPrint('AuthService: Error during logout: $e');
@@ -88,8 +91,51 @@ class AuthService {
     }
   }
 
+  /// Sign in with Google
+  Future<UserCredential> signInWithGoogle({required String role}) async {
+    try {
+      debugPrint('AuthService: Starting Google Sign-In flow...');
+      
+      final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
+      
+      if (googleUser == null) {
+        debugPrint('AuthService: Google Sign-In aborted by user.');
+        throw FirebaseAuthException(
+          code: 'ERROR_ABORTED_BY_USER',
+          message: 'Sign in aborted by user',
+        );
+      }
+
+      final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
+      final AuthCredential credential = GoogleAuthProvider.credential(
+        accessToken: googleAuth.accessToken,
+        idToken: googleAuth.idToken,
+      );
+
+      final UserCredential userCredential = await _auth.signInWithCredential(credential);
+      final User? user = userCredential.user;
+      
+      if (user != null) {
+        await _ensureFirestoreUserDocumentExists(
+          user, 
+          role: role, 
+          authProvider: 'google', 
+          photoUrl: googleUser.photoUrl
+        );
+      }
+      
+      return userCredential;
+    } on FirebaseAuthException catch (e) {
+      debugPrint('AuthService: FirebaseAuthException during Google Sign-In: ${e.code} - ${e.message}');
+      rethrow;
+    } catch (e) {
+      debugPrint('AuthService: General error during Google Sign-In: $e');
+      rethrow;
+    }
+  }
+
   /// Helper to create a user's Firestore document at users/{uid}
-  Future<void> _createFirestoreUserDocument(User user, {required String role, String? displayName}) async {
+  Future<void> _createFirestoreUserDocument(User user, {required String role, String? displayName, String? authProvider, String? photoUrl}) async {
     final docRef = _db.collection('users').doc(user.uid);
     
     final userData = {
@@ -104,6 +150,8 @@ class AuthService {
       'createdAt': FieldValue.serverTimestamp(),
       'pregnancyWeek': 0,
       'trimester': 1,
+      if (authProvider != null) 'authProvider': authProvider,
+      if (photoUrl != null) 'photoUrl': photoUrl,
     };
 
     debugPrint('AuthService: Creating Firestore document at users/${user.uid} with role: $role');
@@ -111,24 +159,40 @@ class AuthService {
   }
 
   /// Helper to ensure the Firestore document exists, creating it if it doesn't.
-  Future<void> _ensureFirestoreUserDocumentExists(User user) async {
+  Future<void> _ensureFirestoreUserDocumentExists(User user, {String role = 'mother', String? authProvider, String? photoUrl}) async {
     final docRef = _db.collection('users').doc(user.uid);
     final docSnapshot = await docRef.get();
     
     if (!docSnapshot.exists) {
-      debugPrint('AuthService: Firestore document users/${user.uid} missing. Re-creating with default role "mother".');
-      await _createFirestoreUserDocument(user, role: 'mother');
+      debugPrint('AuthService: Firestore document users/${user.uid} missing. Re-creating with role "$role".');
+      await _createFirestoreUserDocument(user, role: role, authProvider: authProvider, photoUrl: photoUrl);
     } else {
       final data = docSnapshot.data();
+      bool needsUpdate = false;
+      final updates = <String, dynamic>{};
+      
       if (data == null || !data.containsKey('role') || data['role'] == null || (data['role'] as String).isEmpty) {
-        debugPrint('AuthService: Firestore document users/${user.uid} exists but missing "role". Merging "mother" role.');
-        await docRef.set({
-          'role': 'mother',
-          'linkedConnectionId': data?['linkedConnectionId'] ?? '',
-          'linkedPartnerUid': data?['linkedPartnerUid'] ?? '',
-          'linkedMotherUid': data?['linkedMotherUid'] ?? '',
-          'onboardingCompleted': data?['onboardingCompleted'] ?? false,
-        }, SetOptions(merge: true));
+        updates['role'] = role;
+        updates['linkedConnectionId'] = data?['linkedConnectionId'] ?? '';
+        updates['linkedPartnerUid'] = data?['linkedPartnerUid'] ?? '';
+        updates['linkedMotherUid'] = data?['linkedMotherUid'] ?? '';
+        updates['onboardingCompleted'] = data?['onboardingCompleted'] ?? false;
+        needsUpdate = true;
+      }
+      
+      if (authProvider != null && (!data!.containsKey('authProvider') || data['authProvider'] != authProvider)) {
+        updates['authProvider'] = authProvider;
+        needsUpdate = true;
+      }
+      
+      if (photoUrl != null && (!data!.containsKey('photoUrl') || data['photoUrl'] == null)) {
+        updates['photoUrl'] = photoUrl;
+        needsUpdate = true;
+      }
+
+      if (needsUpdate) {
+        debugPrint('AuthService: Firestore document users/${user.uid} exists but needs merging fields.');
+        await docRef.set(updates, SetOptions(merge: true));
       }
     }
   }

@@ -83,6 +83,27 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
+  /// Login with Google
+  Future<bool> signInWithGoogle({required String role}) async {
+    _setLoading(true);
+    try {
+      await _authService.signInWithGoogle(role: role);
+      return true;
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'ERROR_ABORTED_BY_USER') {
+        _errorMessage = null; // Don't show error if user just canceled
+      } else {
+        _errorMessage = _mapAuthError(e.code);
+      }
+      return false;
+    } catch (e) {
+      _errorMessage = 'An unexpected error occurred during Google Sign-In. Please try again.';
+      return false;
+    } finally {
+      _setLoading(false);
+    }
+  }
+
   /// Logout the current session
   Future<void> logout() async {
     _setLoading(true);

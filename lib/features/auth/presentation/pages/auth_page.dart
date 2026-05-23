@@ -4,6 +4,7 @@ import '../../../../core/theme/colors.dart';
 import '../../../../core/theme/typography.dart';
 import '../../../../core/theme/theme.dart';
 import '../../../../providers/auth_provider.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 
 /// Authentication page supporting toggling between Email/Password Login & Sign Up
 class AuthPage extends StatefulWidget {
@@ -64,6 +65,32 @@ class _AuthPageState extends State<AuthPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(authProvider.errorMessage ?? 'Authentication failed.'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleGoogleSignIn() async {
+    final authProvider = context.read<AuthProvider>();
+    
+    final role = _isSignUp ? _selectedRole : 'mother';
+    
+    final success = await authProvider.signInWithGoogle(role: role);
+
+    if (!mounted) return;
+
+    if (success) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Successfully authenticated with Google!'),
+          backgroundColor: MaatriColors.teal,
+        ),
+      );
+    } else if (authProvider.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(authProvider.errorMessage!),
           backgroundColor: Colors.redAccent,
         ),
       );
@@ -350,6 +377,47 @@ class _AuthPageState extends State<AuthPage> {
                                 fontSize: 16,
                               ),
                             ),
+                    ),
+                  ),
+                  const SizedBox(height: MaatriTheme.spacingLg),
+
+                  // Divider
+                  Row(
+                    children: [
+                      Expanded(child: Divider(color: MaatriColors.lightGray, thickness: 1)),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: MaatriTheme.spacingMd),
+                        child: Text(
+                          'OR',
+                          style: MaatriTypography.labelSmall.copyWith(color: MaatriColors.mediumGray),
+                        ),
+                      ),
+                      Expanded(child: Divider(color: MaatriColors.lightGray, thickness: 1)),
+                    ],
+                  ),
+                  const SizedBox(height: MaatriTheme.spacingLg),
+
+                  // Google Sign-In Button
+                  SizedBox(
+                    width: double.infinity,
+                    height: 56,
+                    child: OutlinedButton.icon(
+                      onPressed: authProvider.isLoading ? null : _handleGoogleSignIn,
+                      icon: const FaIcon(FontAwesomeIcons.google, color: Colors.black87, size: 20),
+                      label: Text(
+                        'Continue with Google',
+                        style: MaatriTypography.labelLarge.copyWith(
+                          color: Colors.black87,
+                          fontSize: 16,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        side: BorderSide(color: MaatriColors.lightGray, width: 1.5),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(MaatriTheme.radiusMd),
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(height: MaatriTheme.spacingLg),

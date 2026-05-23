@@ -12,7 +12,20 @@
           "package_name": "com.maatricare.maatricare"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "417023388555-u8r7ck1d7vl7j875js6ko96i80tic63r.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.maatricare.maatricare",
+            "certificate_hash": "1011a31066adf5450293ac247dc85e2cb9673e7d"
+          }
+        },
+        {
+          "client_id": "417023388555-cp3f4o574ufp7cvq1cfn1ve39loubd2p.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyDEsMtL43mj388d4qe2E8PZkw2FiRyHLqQ"
@@ -20,7 +33,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "417023388555-cp3f4o574ufp7cvq1cfn1ve39loubd2p.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
