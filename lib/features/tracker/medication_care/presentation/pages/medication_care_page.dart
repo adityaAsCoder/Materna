@@ -31,9 +31,10 @@ class _MedicationCarePageState extends State<MedicationCarePage> {
   @override
   void initState() {
     super.initState();
-    // Schedule asynchronous loading of dynamic medicines, appointments, and vaccinations from Firestore
+    // Schedule asynchronous loading of appointments and vaccinations from Firestore.
+    // Note: MedicineProvider stream is already active via ChangeNotifierProxyProvider
+    // in main.dart, so no explicit loadMedicines() call is needed here.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      Provider.of<MedicineProvider>(context, listen: false).loadMedicines();
       Provider.of<AppointmentProvider>(context, listen: false).loadAppointments();
       Provider.of<VaccinationProvider>(context, listen: false).loadVaccinations();
     });
@@ -380,8 +381,17 @@ class _MedicationCarePageState extends State<MedicationCarePage> {
                         children: [
                           InkWell(
                             onTap: () async {
-                              await Provider.of<MedicineProvider>(context, listen: false)
-                                  .updateAdherence(med.id, todayStr, timeLabel, 'Taken');
+                              final provider = Provider.of<MedicineProvider>(context, listen: false);
+                              await provider.updateAdherence(med.id, todayStr, timeLabel, 'Taken');
+                              if (provider.errorMessage != null && mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(provider.errorMessage!),
+                                    backgroundColor: MaatriColors.danger,
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                              }
                             },
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -395,8 +405,17 @@ class _MedicationCarePageState extends State<MedicationCarePage> {
                           ),
                           InkWell(
                             onTap: () async {
-                              await Provider.of<MedicineProvider>(context, listen: false)
-                                  .updateAdherence(med.id, todayStr, timeLabel, 'Missed');
+                              final provider = Provider.of<MedicineProvider>(context, listen: false);
+                              await provider.updateAdherence(med.id, todayStr, timeLabel, 'Missed');
+                              if (provider.errorMessage != null && mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(provider.errorMessage!),
+                                    backgroundColor: MaatriColors.danger,
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                              }
                             },
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -410,8 +429,17 @@ class _MedicationCarePageState extends State<MedicationCarePage> {
                           ),
                           InkWell(
                             onTap: () async {
-                              await Provider.of<MedicineProvider>(context, listen: false)
-                                  .updateAdherence(med.id, todayStr, timeLabel, 'Pending');
+                              final provider = Provider.of<MedicineProvider>(context, listen: false);
+                              await provider.updateAdherence(med.id, todayStr, timeLabel, 'Pending');
+                              if (provider.errorMessage != null && mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(provider.errorMessage!),
+                                    backgroundColor: MaatriColors.danger,
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                              }
                             },
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

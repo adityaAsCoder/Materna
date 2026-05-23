@@ -9,6 +9,52 @@ import '../utils/effective_uid.dart';
 import 'user_provider.dart';
 
 class MedicineProvider extends ChangeNotifier {
+  // --- Daily reset utilities ---
+  Timer? _midnightTimer;
+
+  /// Returns today's date string in 'yyyy-MM-dd' format.
+  String _todayKey() {
+    final now = DateTime.now();
+    return "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+  }
+
+  /// Ensure each medicine has an entry for today with all selectedTimes set to 'Pending'.
+  void _ensureTodayEntries() {
+    final todayKey = _todayKey();
+    bool updated = false;
+    for (int i = 0; i < _medicines.length; i++) {
+      final med = _medicines[i];
+      if (!med.adherenceLogs.containsKey(todayKey)) {
+        final newLogs = Map<String, Map<String, String>>.from(med.adherenceLogs);
+        newLogs[todayKey] = { for (var t in med.selectedTimes) t: 'Pending' };
+        _medicines[i] = med.copyWith(adherenceLogs: newLogs);
+        updated = true;
+      }
+    }
+    if (updated) {
+      // Notify listeners; UI will treat missing today entry as pending.
+      notifyListeners();
+    }
+  }
+
+  /// Schedule a timer that fires at the next local midnight and then every 24 h.
+  void _scheduleMidnightReset() {
+    final now = DateTime.now();
+    final tomorrowMidnight = DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
+    final initialDelay = tomorrowMidnight.difference(now);
+    _midnightTimer?.cancel();
+    _midnightTimer = Timer(initialDelay, () {
+      _resetToday();
+      // After the first trigger, set a periodic 24 h timer.
+      _midnightTimer = Timer.periodic(const Duration(days: 1), (_) => _resetToday());
+    });
+  }
+
+  /// Called at midnight to refresh today’s logs.
+  void _resetToday() {
+    _ensureTodayEntries();
+  }
+
   final FirestoreService _firestoreService = FirestoreService();
   final NotificationService _notificationService = NotificationService();
   StreamSubscription<User?>? _authSubscription;
@@ -24,8 +70,19 @@ class MedicineProvider extends ChangeNotifier {
   bool _cachedHasPermission = false;
   bool _cachedSharingAllowed = true;
 
+  /// Tracks the UID the current Firestore stream is subscribed to,
+  /// so we can skip redundant re-subscriptions.
+  String? _activeStreamUid;
+
+  /// Medicine IDs with pending optimistic updates.
+  /// The Firestore snapshot listener will preserve local state for these
+  /// instead of overwriting with potentially stale server data.
+  final Set<String> _pendingOptimisticIds = {};
+
   MedicineProvider() {
     _init();
+    // Start daily reset timer after provider is created.
+    _scheduleMidnightReset();
   }
 
   List<Medicine> get medicines => _medicines;
@@ -56,6 +113,9 @@ class MedicineProvider extends ChangeNotifier {
         _medicines = [];
         _isLoading = false;
         notifyListeners();
+        // Cancel midnight timer when signed out.
+        _midnightTimer?.cancel();
+        _midnightTimer = null;
       }
     });
   }
@@ -130,15 +190,22 @@ class MedicineProvider extends ChangeNotifier {
     }
   }
 
-  /// Load medicines from Firestore in real-time
-  Future<void> loadMedicines() async {
+  /// Load medicines from Firestore in real-time.
+  /// Guarded: will skip re-subscribing if a stream is already active for the same UID.
+  Future<void> loadMedicines({bool forceReload = false}) async {
     final hasPermission = _userProvider?.hasMedicinesPermission ?? true;
     final uid = _userId;
     if (!hasPermission || uid.isEmpty) {
       _unsubscribe();
+      _activeStreamUid = null;
       _medicines = [];
       _isLoading = false;
       notifyListeners();
+      return;
+    }
+
+    // Skip if stream is already active for this UID (prevents redundant teardown)
+    if (!forceReload && _medicinesSubscription != null && _activeStreamUid == uid) {
       return;
     }
 
@@ -147,8 +214,12 @@ class MedicineProvider extends ChangeNotifier {
     notifyListeners();
 
     _unsubscribe();
+    _activeStreamUid = uid;
 
     final bool isPartner = _userProvider?.isPartner ?? false;
+    // After establishing the stream, make sure today entries exist.
+    // This will also trigger a UI refresh for the new day.
+    _ensureTodayEntries();
     final String? connectionId = _userProvider?.linkedConnectionId;
     Query<Map<String, dynamic>> medicinesCollection;
     if (isPartner && connectionId != null && connectionId.isNotEmpty) {
@@ -166,16 +237,29 @@ class MedicineProvider extends ChangeNotifier {
     }
 
     _medicinesSubscription = medicinesCollection.snapshots().listen((snapshot) {
-      _medicines = snapshot.docs.map((doc) {
+      final serverMedicines = snapshot.docs.map((doc) {
         final data = doc.data();
         data['id'] = doc.id;
         return Medicine.fromJson(data);
       }).toList();
 
+      // Merge: preserve local optimistic state for medicines with pending writes.
+      // For all other medicines, accept the server version.
+      final mergedMedicines = serverMedicines.map((serverMed) {
+        if (_pendingOptimisticIds.contains(serverMed.id)) {
+          // Keep the local optimistic version instead of the (possibly stale) server version
+          final localIndex = _medicines.indexWhere((m) => m.id == serverMed.id);
+          if (localIndex != -1) {
+            return _medicines[localIndex];
+          }
+        }
+        return serverMed;
+      }).toList();
+
       // If this is the mother, defensively replicate to shared collection
       if (!(_userProvider?.isPartner ?? false) && connectionId != null && connectionId.isNotEmpty) {
         final batch = FirebaseFirestore.instance.batch();
-        for (final med in _medicines) {
+        for (final med in mergedMedicines) {
           final docRef = FirebaseFirestore.instance
               .collection('pregnancy_connections')
               .doc(connectionId)
@@ -186,7 +270,7 @@ class MedicineProvider extends ChangeNotifier {
         batch.commit().catchError((e) => debugPrint('MedicineProvider: Replication error $e'));
       }
 
-      _medicines = _medicines.where((m) => !m.id.contains('mock')).toList();
+      _medicines = mergedMedicines.where((m) => !m.id.contains('mock')).toList();
       _isLoading = false;
       _errorMessage = null;
 
@@ -306,7 +390,8 @@ class MedicineProvider extends ChangeNotifier {
     }
   }
 
-  /// Update adherence logs and handle daily reminder dismissals if marked taken
+  /// Update adherence logs and handle daily reminder dismissals if marked taken.
+  /// Uses optimistic UI with rollback on Firestore failure.
   Future<void> updateAdherence(
     String medicineId,
     String dateStr,
@@ -324,6 +409,9 @@ class MedicineProvider extends ChangeNotifier {
     if (index == -1) return;
 
     final medicine = _medicines[index];
+    // Save original state for rollback
+    final Medicine originalMedicine = medicine;
+
     final updatedLogs = Map<String, Map<String, String>>.from(medicine.adherenceLogs);
     if (!updatedLogs.containsKey(dateStr)) {
       updatedLogs[dateStr] = {};
@@ -353,6 +441,11 @@ class MedicineProvider extends ChangeNotifier {
 
     final updatedMedicine = medicine.copyWith(adherenceLogs: updatedLogs);
     
+    // Mark this medicine as having a pending optimistic update.
+    // This prevents the Firestore stream listener from overwriting it
+    // with stale server data before the write is confirmed.
+    _pendingOptimisticIds.add(medicineId);
+
     // Optimistic local state update for snappy UI feel
     _medicines[index] = updatedMedicine;
     notifyListeners();
@@ -373,8 +466,21 @@ class MedicineProvider extends ChangeNotifier {
               .update({'adherenceLogs': updatedLogs});
         }
       }
+      _errorMessage = null;
     } catch (e) {
+      // Rollback optimistic update on failure
       debugPrint('MedicineProvider updateAdherence remote save error: $e');
+      final rollbackIndex = _medicines.indexWhere((m) => m.id == medicineId);
+      if (rollbackIndex != -1) {
+        _medicines[rollbackIndex] = originalMedicine;
+      }
+      _errorMessage = 'Failed to save medication status. Please try again.';
+      notifyListeners();
+    } finally {
+      // Clear the pending flag so the next stream update can overwrite normally
+      _pendingOptimisticIds.remove(medicineId);
+      // After any adherence change, ensure today's entry exists (covers edge cases).
+      _ensureTodayEntries();
     }
   }
 
@@ -382,6 +488,7 @@ class MedicineProvider extends ChangeNotifier {
   void dispose() {
     _authSubscription?.cancel();
     _unsubscribe();
+    _midnightTimer?.cancel();
     super.dispose();
   }
 }
